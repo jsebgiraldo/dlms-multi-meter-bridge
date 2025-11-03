@@ -1,0 +1,59 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Database
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+data/*.db
+!data/.gitkeep
+
+# Logs
+*.log
+logs/*.log
+!logs/.gitkeep
+last_run.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+*.bak
+
+# Config local
+mqtt_config.local.json
+*.local.*
+
+# Temporary files
+*.tmp
+*.temp
+qa_auto_*.log
+qa_test_*.log
+test_*.log
+qos_report_*.txt
+
+# CSV exports
+*.csv
+
+# Service files (should be installed manually)
+*.service
+
+# PDF documentation (large files)
+*.pdf
