@@ -6,6 +6,7 @@ Usa el cliente robusto con auto-recuperación integrado con dlms_reader.py
 OPTIMIZADO: Implementa caché de scalers para reducir latencia 50%
 """
 
+import os
 import sys
 import time
 import signal
@@ -45,7 +46,7 @@ def signal_handler(sig, frame):
 class ProductionDLMSPoller:
     """Poller DLMS para producción con auto-recuperación."""
     
-    def __init__(self, host: str, port: int = 3333, password: str = "22222222",
+    def __init__(self, host: str, port: int = 3333, password: Optional[str] = None,
                  interval: float = 1.0, measurements: list = None, verbose: bool = False):
         
         # Configuración (MEJORADA: timeouts más tolerantes y circuit breaker efectivo)
@@ -55,7 +56,7 @@ class ProductionDLMSPoller:
             client_sap=1,
             server_logical=0,
             server_physical=1,
-            password=password.encode('ascii'),
+            password=(password or os.environ.get("DLMS_PASSWORD", "")).encode('ascii'),
             timeout=5.0,  # Aumentado de 3.0s para dar más tiempo al medidor
             max_retries=3,
             retry_delay=3.0,  # Aumentado de 1.5s para dar tiempo de recuperación
@@ -447,7 +448,7 @@ def main():
     parser = argparse.ArgumentParser(description="Polling DLMS robusto para producción")
     parser.add_argument("--host", default="192.168.1.127", help="Host del medidor")
     parser.add_argument("--port", type=int, default=3333, help="Puerto del medidor")
-    parser.add_argument("--password", default="22222222", help="Contraseña DLMS")
+    parser.add_argument("--password", default=os.environ.get("DLMS_PASSWORD"), help="Contraseña DLMS (por defecto: variable DLMS_PASSWORD)")
     parser.add_argument("--interval", type=float, default=1.0, help="Intervalo de polling (segundos)")
     parser.add_argument("--measurements", nargs="+", default=["voltage_l1", "current_l1"],
                        help="Mediciones a leer")

@@ -384,7 +384,7 @@ class MeterOrchestrator:
             dlms_poller = ProductionDLMSPoller(
                 host=meter.ip_address,
                 port=meter.port,
-                password="22222222",
+                password=os.environ.get("DLMS_PASSWORD"),
                 interval=interval,
                 measurements=measurements,
                 verbose=True

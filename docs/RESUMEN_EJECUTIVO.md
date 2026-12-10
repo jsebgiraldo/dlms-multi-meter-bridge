@@ -19,7 +19,7 @@
 Dos procesos intentan usar el mismo token MQTT simultáneamente:
 ```
 dlms-multi-meter.service  ─┐
-                           ├──→ Token: QrKMI1jxYkK8hnDm3OD4
+                           ├──→ Token: YOUR_TB_DEVICE_TOKEN
 Otro proceso (sospecha)  ──┘     (CONFLICTO)
 ```
 

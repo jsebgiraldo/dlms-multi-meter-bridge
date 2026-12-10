@@ -715,7 +715,7 @@ Ejemplo:
 }
 
 Autenticación: Token en username
-Token: QrKMI1jxYkK8hnDm3OD4
+Token: YOUR_TB_DEVICE_TOKEN
 ```
 
 ### 3. HTTP REST API
@@ -756,7 +756,7 @@ Ejemplo Response:
 
 ```
 Método: Low Level Security (LLS)
-Password: "22222222" (8 caracteres ASCII)
+Password: "<meter-lls-password>" (8 caracteres ASCII)
 Nivel: Cliente SAP 1 → Servidor Logical 0, Physical 1
 ```
 
@@ -764,7 +764,7 @@ Nivel: Cliente SAP 1 → Servidor Logical 0, Physical 1
 
 ```
 Método: Token-based
-Token: QrKMI1jxYkK8hnDm3OD4
+Token: YOUR_TB_DEVICE_TOKEN
 Ubicación: MQTT username field
 ```
 

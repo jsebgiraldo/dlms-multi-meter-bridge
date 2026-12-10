@@ -307,7 +307,7 @@ for i in {1..100}; do
     echo "Lectura $i"
     timeout 5 python3 << 'EOF'
 from dlms_poller_production import ProductionDLMSPoller
-poller = ProductionDLMSPoller("192.168.1.127", 3333, "22222222", ["voltage_l1"])
+poller = ProductionDLMSPoller("192.168.1.127", 3333, "<meter-lls-password>", ["voltage_l1"])
 poller._connect_with_recovery()
 print(poller.poll_once())
 poller.close()

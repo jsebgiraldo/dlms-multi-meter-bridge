@@ -6,7 +6,7 @@
   "_comment_mqtt": "=== Configuraci\u00f3n MQTT/ThingsBoard ===",
   "mqtt_host": "localhost",
   "mqtt_port": 1883,
-  "access_token": "QrKMI1jxYkK8hnDm3OD4",
+  "access_token": "YOUR_TB_DEVICE_TOKEN",
   "_comment_device": "=== Identificaci\u00f3n del Dispositivo ===",
   "device_name": "medidor_dlms_principal",
   "_comment_measurements": "=== Mediciones a Recolectar ===",

@@ -35,7 +35,7 @@ Hemos construido una **arquitectura completamente estable** para lectura de medi
 ├─────────────────────────────────────────────────────────────────┤
 │  MultiMeterBridge                                               │
 │  ├─ Client ID: dlms_multi_meter_bridge_XXXXX (único)          │
-│  ├─ Token: QrKMI1jxYkK8hnDm3OD4                               │
+│  ├─ Token: YOUR_TB_DEVICE_TOKEN                               │
 │  ├─ Clean session: True                                         │
 │  └─ MQTT: 1 conexión compartida                                │
 │                                                                 │

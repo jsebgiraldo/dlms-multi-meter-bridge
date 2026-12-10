@@ -38,7 +38,7 @@ Garantizar operación continua y estable del sistema de lectura DLMS con:
 │  ┌────────────────────────────────────────────────────────────┐ │
 │  │  MultiMeterBridge                                          │ │
 │  │  • Client ID único: dlms_multi_meter_bridge_XXXXX         │ │
-│  │  • Token MQTT: QrKMI1jxYkK8hnDm3OD4                        │ │
+│  │  • Token MQTT: YOUR_TB_DEVICE_TOKEN                        │ │
 │  │  • Clean session: True                                     │ │
 │  │  • Auto-reconnect habilitado                               │ │
 │  │                                                            │ │
