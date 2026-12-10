@@ -1,386 +1,196 @@
 # DLMS Multi-Meter Bridge
 
-**Solución profesional para adquisición de datos DLMS/COSEM y telemetría IoT hacia ThingsBoard**
+A Python service that polls DLMS/COSEM electricity meters over TCP and publishes their readings to ThingsBoard over MQTT. It comes with a REST API and a web dashboard for managing the meters.
 
-[![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![ThingsBoard](https://img.shields.io/badge/ThingsBoard-Compatible-orange.svg)](https://thingsboard.io/)
+## Overview
 
----
+Electricity meters speak DLMS/COSEM: HDLC framing, an association with a low-level-security (LLS) password, and registers addressed by OBIS codes. IoT platforms such as ThingsBoard expect JSON telemetry over MQTT. This service sits on an edge host next to the meters and does the translation.
 
-## 📋 Descripción
+It was written for my M.Sc. thesis on an edge-centric IoT architecture for smart metering (AMI). This repository is a snapshot of the `dlms-bridge/` folder of [Tesis-app](https://github.com/jsebgiraldo/Tesis-app), the thesis workspace, taken in November 2025.
 
-Sistema de adquisición multi-medidor para dispositivos DLMS/COSEM con publicación en tiempo real a ThingsBoard. Arquitectura asíncrona, escalable y robusta diseñada para entornos de producción industrial.
+Most of the work went into keeping long-running sessions alive. The meter used in the lab often returned malformed or out-of-sequence HDLC frames under continuous polling, so the service watches for these failures, reconnects, and records what went wrong:
 
-### Características Principales
+- **One worker per meter.** Each meter gets an asyncio worker with its own DLMS session and its own ThingsBoard MQTT client. The client authenticates with the device access token and publishes to `v1/devices/me/telemetry` at QoS 1.
+- **Configuration in SQLite.** Meter address, ThingsBoard host/port/token, enabled measurements and sampling interval live in a SQLite database (SQLAlchemy). The service reads them at startup.
+- **Recovery logic** (`dlms_multi_meter_bridge.py`):
+  - The connection restarts after 15 consecutive HDLC errors, after 10 consecutive empty reads, or after 10 minutes without a valid reading.
+  - A healthy session is still renewed every 30 minutes as a precaution.
+  - A circuit breaker allows at most 10 reconnections per hour, then pauses for 5 minutes.
+  - On a sequence error, the HDLC send/receive counters are reset and the receive buffer is cleared.
+  - When a session is closed, the socket is shut with `SO_LINGER` set to 0, so the TCP reset frees the meter's session right away.
+- **Diagnostics.** HDLC errors are stored in a `dlms_diagnostics` table and raised as alarms. Every 60 seconds the service writes a status report to the log and stores network counters per meter: MQTT messages and bytes, and host interface rates from `psutil`.
+- **Admin tools.** A FastAPI service manages meters, measurements, ThingsBoard settings, alarms and metrics, and can run a TCP port scan for meters. A Streamlit dashboard is built on top of that API.
 
-- ✅ **Multi-Meter Concurrent**: Gestión de múltiples medidores DLMS en paralelo
-- ✅ **Publicación MQTT**: Telemetría en tiempo real a ThingsBoard (QoS 1)
-- ✅ **Arquitectura Robusta**: Watchdog, circuit breaker y reconexión automática
-- ✅ **API REST**: Gestión administrativa vía FastAPI
-- ✅ **Dashboard Web**: Monitoreo en tiempo real con Streamlit
-- ✅ **Base de datos**: Configuración persistente con SQLite
-- ✅ **Network Monitoring**: Tracking de uso de red (DLMS + MQTT)
+## Hardware and stack
 
----
+| Layer | What is used |
+|---|---|
+| Meter | DLMS/COSEM meter reachable over TCP. Developed against a Microstar meter on port 3333 (client SAP 1, server logical address 0, LLS). |
+| Edge host | Linux with systemd, Python 3.12 |
+| Platform | ThingsBoard with the MQTT transport enabled |
+| Libraries | paho-mqtt, SQLAlchemy/SQLite, FastAPI + Uvicorn, Streamlit + Plotly, psutil |
 
-## 🏗️ Arquitectura
+Measurements known to the poller (`dlms_poller_production.py`):
 
+| Key | OBIS | Quantity |
+|---|---|---|
+| `voltage_l1` / `voltage_l2` / `voltage_l3` | 1-1:32.7.0 / 1-1:52.7.0 / 1-1:72.7.0 | Instantaneous phase voltage (V) |
+| `current_l1` / `current_l2` / `current_l3` | 1-1:31.7.0 / 1-1:51.7.0 / 1-1:71.7.0 | Instantaneous phase current (A) |
+| `frequency` | 1-1:14.7.0 | Supply frequency (Hz) |
+| `active_power` | 1-1:1.7.0 | Active power import, QI+QIV (W) |
+| `active_energy` | 1-1:1.8.0 | Active energy import (Wh) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph METERS["Meters"]
+        M1[DLMS meter 1]
+        MN[DLMS meter N]
+    end
+    subgraph EDGEHOST["Edge host"]
+        B["dlms_multi_meter_bridge.py<br/>one asyncio worker per meter"]
+        DB[("SQLite<br/>data/admin.db")]
+        API["Admin API<br/>FastAPI :8000"]
+        UI["Dashboard<br/>Streamlit :8501"]
+    end
+    TB["ThingsBoard<br/>MQTT :1883"]
+
+    M1 -->|HDLC over TCP :3333| B
+    MN -->|HDLC over TCP| B
+    B -->|MQTT QoS 1, device token| TB
+    B <-->|config, alarms, metrics| DB
+    API <--> DB
+    UI -->|HTTP| API
 ```
-┌─────────────────────────────────────────────────────────┐
-│ ThingsBoard IoT Platform                                │
-│ - Telemetría en tiempo real                             │
-│ - Dashboards de visualización                           │
-└────────────▲────────────────────────────────────────────┘
-             │
-             │ MQTT (QoS=1, localhost:1883)
-             │
-┌────────────┴────────────────────────────────────────────┐
-│ DLMS Multi-Meter Bridge Service                         │
-│ ┌─────────────────────────────────────────────────────┐ │
-│ │ MeterWorker(1)  │ MeterWorker(2)  │ MeterWorker(N) │ │
-│ │ - DLMS Poller   │ - DLMS Poller   │ - DLMS Poller  │ │
-│ │ - MQTT Client   │ - MQTT Client   │ - MQTT Client  │ │
-│ │ - Watchdog      │ - Watchdog      │ - Watchdog     │ │
-│ └─────────────────────────────────────────────────────┘ │
-└────────────▲────────────────────────────────────────────┘
-             │
-             │ Configuration (SQLite)
-             │
-┌────────────┴────────────────────────────────────────────┐
-│ Admin API (FastAPI)                                     │
-│ - CRUD de medidores                                     │
-│ - Gestión de configuración                              │
-│ - Métricas y alarmas                                    │
-└────────────▲────────────────────────────────────────────┘
-             │
-             │ HTTP REST
-             │
-┌────────────┴────────────────────────────────────────────┐
-│ Web Dashboard (Streamlit)                               │
-│ - Visualización de estado                               │
-│ - Gestión de medidores                                  │
-│ - Logs y diagnósticos                                   │
-└─────────────────────────────────────────────────────────┘
-```
 
----
+Each worker runs this cycle: connect and associate, read the enabled registers, convert to floats, publish one JSON telemetry message, then sleep for the meter's configured sampling interval. The recovery rules above decide when to tear the session down and start over.
 
-## 🚀 Inicio Rápido
+## Getting started
 
-### Prerequisitos
+### Prerequisites
 
-- Python 3.12+
-- MQTT Broker (Mosquitto recomendado)
-- ThingsBoard instance (Cloud o local)
-- Medidor DLMS/COSEM en red TCP/IP
+- Linux host with Python 3.12 and network access to the meters
+- A ThingsBoard instance with MQTT enabled, and one device per meter (each device gives you an access token)
+- The low-level DLMS client modules. **These are not in this repository yet** (see [Project status](#project-status)). They are in the `dlms-bridge/` folder of Tesis-app.
 
-### Instalación
+### Install
 
 ```bash
-# 1. Clonar repositorio
-git clone https://github.com/jsebgiraldo/Tesis-app.git
-cd Tesis-app/dlms-bridge
-
-# 2. Crear entorno virtual
+git clone https://github.com/jsebgiraldo/dlms-multi-meter-bridge.git
+cd dlms-multi-meter-bridge
 python3 -m venv venv
 source venv/bin/activate
+pip install -r requirements.txt -r requirements-admin.txt
 
-# 3. Instalar dependencias
-pip install -r requirements.txt
-pip install -r requirements-admin.txt
-
-# 4. Configurar base de datos
-python3 -c "from admin.database import Database; Database('data/admin.db').initialize()"
+# Missing DLMS client modules: copy them from Tesis-app
+git clone --depth 1 https://github.com/jsebgiraldo/Tesis-app.git ../Tesis-app
+cp ../Tesis-app/dlms-bridge/dlms_reader.py \
+   ../Tesis-app/dlms-bridge/dlms_client_robust.py \
+   ../Tesis-app/dlms-bridge/dlms_optimized_reader.py .
 ```
 
-### Configuración Básica
+### Configure
 
-1. **Agregar medidor a la base de datos:**
+Start the admin API and dashboard. `start-admin.sh` creates the virtual environment if needed, initialises `data/admin.db`, starts the API on port 8000 and the dashboard on port 8501:
 
 ```bash
-python3 -c "
-from admin.database import Database, create_meter
-db = Database('data/admin.db')
-session = db.get_session()
-create_meter(
-    session,
-    name='medidor_principal',
-    ip_address='192.168.1.127',
-    port=3333,
-    tb_token='YOUR_THINGSBOARD_TOKEN'
-)
-session.close()
-"
+./start-admin.sh
 ```
 
-2. **Iniciar servicio:**
+Register a meter, enable its measurements and attach its ThingsBoard device. You can do this from the dashboard or with the API (interactive docs at `http://localhost:8000/docs`):
 
 ```bash
-# Modo manual (desarrollo)
-python3 dlms_multi_meter_bridge.py
+# 1. Register the meter
+curl -X POST http://localhost:8000/meters -H 'Content-Type: application/json' \
+     -d '{"name": "meter_1", "ip_address": "<meter-ip>", "port": 3333}'
 
-# Modo systemd (producción)
-sudo systemctl start dlms-multi-meter.service
+# 2. Enable a measurement (repeat for each one)
+curl -X POST http://localhost:8000/meters/1/config -H 'Content-Type: application/json' \
+     -d '{"measurement_name": "voltage_l1", "obis_code": "1-1:32.7.0", "sampling_interval": 5.0}'
+
+# 3. Attach the ThingsBoard device
+curl -X PUT http://localhost:8000/meters/1/thingsboard -H 'Content-Type: application/json' \
+     -d '{"tb_enabled": true, "tb_host": "<thingsboard-host>", "tb_port": 1883, "tb_token": "<device-access-token>"}'
 ```
 
----
+To create the ThingsBoard device and get its token through the REST API, run `thingsboard_provisioning.py` with `--host`, `--port`, `--username`, `--password` and `--device-name`. Add `--no-update-config` and the token is printed instead of being written to `mqtt_config.json`.
 
-## 📦 Estructura del Proyecto
+The meter's LLS password is read from the `DLMS_PASSWORD` environment variable. There is no built-in default, and one value is shared by all meters.
 
-```
-dlms-bridge/
-├── dlms_multi_meter_bridge.py    # Servicio principal multi-meter
-├── dlms_poller_production.py     # Poller DLMS robusto
-├── tb_mqtt_client.py              # Cliente ThingsBoard MQTT
-├── network_monitor.py             # Monitor de red
-├── mqtt_publisher.py              # Publicador MQTT genérico
-│
-├── admin/                         # Módulo administrativo
-│   ├── api.py                     # FastAPI REST API
-│   ├── database.py                # ORM SQLAlchemy
-│   ├── dashboard.py               # Dashboard Streamlit
-│   ├── orchestrator.py            # Orquestador de procesos
-│   └── network_scanner.py         # Escáner de red DLMS
-│
-├── docs/                          # Documentación técnica
-│   ├── ARQUITECTURA_SISTEMA.md    # Diseño del sistema
-│   ├── ARQUITECTURA_FINAL.md      # Arquitectura implementada
-│   ├── GUIA_PRODUCCION.md         # Guía de despliegue
-│   ├── NETWORK_MONITORING_IMPLEMENTATION.md
-│   ├── RESUMEN_EJECUTIVO.md       # Resumen técnico
-│   └── SOLUCION_HDLC_ERRORS.md    # Troubleshooting HDLC
-│
-├── scripts/                       # Scripts auxiliares
-├── data/                          # Base de datos SQLite
-├── logs/                          # Logs del sistema
-│
-├── requirements.txt               # Dependencias core
-├── requirements-admin.txt         # Dependencias admin
-├── service-manager.sh             # Gestor de servicios
-├── start-admin.sh                 # Lanzador API+Dashboard
-├── start_mqtt_polling.sh          # Lanzador multi-meter
-│
-└── systemd/                       # Servicios systemd
-    ├── dlms-multi-meter.service
-    └── dlms-admin-api.service
-```
-
----
-
-## 🔧 Configuración Avanzada
-
-### Configuración de Medidor
-
-Cada medidor se configura en la base de datos con:
-
-```python
-{
-    'name': 'medidor_X',           # Nombre único
-    'ip_address': '192.168.1.X',   # IP del medidor
-    'port': 3333,                   # Puerto DLMS (default: 3333)
-    'client_id': 1,                 # DLMS Client ID
-    'server_id': 1,                 # DLMS Server ID
-    'tb_enabled': True,             # Habilitar ThingsBoard
-    'tb_host': 'localhost',         # MQTT broker
-    'tb_port': 1883,                # Puerto MQTT
-    'tb_token': 'YOUR_TOKEN',       # Token ThingsBoard
-    'measurements': [               # Mediciones a leer
-        'voltage_l1',
-        'current_l1',
-        'active_power',
-        'frequency'
-    ],
-    'sampling_interval': 5.0        # Intervalo de polling (seg)
-}
-```
-
-### Watchdog y Circuit Breaker
-
-El sistema incluye protecciones automáticas:
-
-- **Watchdog HDLC**: Reinicia conexión tras 15 errores HDLC consecutivos
-- **Watchdog Read Failures**: Reinicia tras 10 lecturas fallidas consecutivas
-- **Circuit Breaker**: Pausa reconexiones tras 10 intentos/hora (5 min pause)
-- **Heartbeat**: Actualiza `last_seen` cada 60 ciclos
-
-### Network Monitoring
-
-Tracking automático de:
-- Bytes enviados/recibidos por protocolo (DLMS, MQTT)
-- Mensajes MQTT publicados
-- Bandwidth utilizado
-- Tasas de paquetes/segundo
-
----
-
-## 🛠️ Operación
-
-### Comandos Básicos
+### Run
 
 ```bash
-# Ver estado del servicio
-sudo systemctl status dlms-multi-meter.service
-
-# Ver logs en tiempo real
-sudo journalctl -u dlms-multi-meter.service -f
-
-# Reiniciar servicio
-sudo systemctl restart dlms-multi-meter.service
-
-# Ver logs con filtros
-sudo journalctl -u dlms-multi-meter.service --since "1 hour ago" | grep "ERROR"
+export DLMS_PASSWORD='<meter-lls-password>'
+python3 dlms_multi_meter_bridge.py --db-path data/admin.db
 ```
 
-### API REST
+The service loads every meter that has ThingsBoard enabled and at least one enabled measurement, starts one worker per meter and logs a status report every 60 seconds. Stop it with Ctrl+C.
 
-El sistema expone una API REST en `http://localhost:8000`:
+To run the service under systemd, use `service-manager.sh` (`install`, `start`, `stop`, `restart`, `status`, `logs`, `follow`, `stats`, ...). It expects a unit file at `/tmp/dlms-multi-meter.service`. That file is not shipped with the repository; `docs/ARQUITECTURA_SISTEMA.md` shows the unit used during development. Under systemd, set `DLMS_PASSWORD` with an `Environment=` or `EnvironmentFile=` line.
 
-```bash
-# Listar medidores
-curl http://localhost:8000/api/meters
+## Usage
 
-# Estado del sistema
-curl http://localhost:8000/api/system/health
+| Task | Command or endpoint |
+|---|---|
+| List meters | `GET /meters` |
+| Health of the API and orchestrator | `GET /health` |
+| Alarms, filtered by `acknowledged`, `severity`, `meter_id` | `GET /alarms` |
+| Network counters | `GET /network_stats`, `GET /meters/{id}/network_stats` |
+| Scan an IP range for open DLMS ports (3333, 4059) | `POST /scan/network` |
+| Live metrics | WebSocket `/ws/metrics` |
+| One-shot health check (database, services, API, meter TCP, MQTT) | `python3 qos_health_check.py` |
+| Read the meter directly, without ThingsBoard | `python3 dlms_poller_production.py --host <meter-ip> --port 3333 --password <meter-lls-password> --measurements voltage_l1 current_l1` |
+| Unit tests for HDLC framing and parsing | `python3 -m unittest discover -s tests` |
 
-# Métricas de red
-curl http://localhost:8000/api/network/metrics
+Notes:
 
-# Alarmas activas
-curl http://localhost:8000/api/alarms?unacknowledged=true
-```
+- Use the API to configure meters, but use `dlms_multi_meter_bridge.py` to poll them. When the API starts, its orchestrator also tries to launch pollers for meters marked `active`. Two clients that share a device token knock each other off ThingsBoard, which shows up as repeated MQTT disconnects with code 7.
+- The API has no authentication, allows any CORS origin and returns device tokens. Keep it on `localhost` or a trusted network.
+- `mqtt_config.json`, `start_mqtt_polling.sh` and `auto_provision_and_start.sh` belong to an earlier single-meter version and are not used by the multi-meter service.
+- The design notes in `docs/` are in Spanish. [`docs/SOLUCION_HDLC_ERRORS.md`](docs/SOLUCION_HDLC_ERRORS.md) covers the HDLC error analysis behind the recovery logic.
 
-Ver documentación completa en: `http://localhost:8000/docs`
+## Project status
 
-### Dashboard Web
+What works:
 
-Acceder al dashboard en: `http://localhost:8501`
+- The multi-meter service, recovery logic, SQLite model, admin API and dashboard are implemented.
+- Polling and publishing to ThingsBoard were exercised against a single Microstar meter in the lab.
+- The HDLC/DLMS unit tests in `tests/` pass when run against `dlms_reader.py` from Tesis-app.
 
-Funcionalidades:
-- ✅ Visualización de estado de medidores
-- ✅ Configuración dinámica
-- ✅ Logs en tiempo real
-- ✅ Métricas de red
-- ✅ Gestión de alarmas
+Known gaps:
 
----
+- **Not self-contained.** `dlms_reader.py`, `dlms_client_robust.py` and `dlms_optimized_reader.py` are imported but not included. Neither the service nor the tests run until they are copied in.
+- The orchestrator behind the API's `start`/`stop`/`restart` endpoints imports `dlms_mqtt_bridge`, a module that exists in neither repository. The same applies to the legacy launch scripts.
+- The meter scan only probes TCP ports. Reading model and serial number from the meter is a placeholder.
+- The DLMS password comes from a single environment variable rather than per-meter configuration.
+- DLMS byte counters exist in the database schema but are not populated yet. Only MQTT and interface counters are recorded.
+- Multi-meter operation is implemented but has not been load-tested.
 
-## 📊 Monitoreo y Diagnóstico
+Later work on the bridge, including a ThingsBoard IoT Gateway variant and a supervisor service, continues in [Tesis-app/dlms-bridge](https://github.com/jsebgiraldo/Tesis-app/tree/main/dlms-bridge).
 
-### Health Check Script
-
-```bash
-./monitor_watchdog.sh
-```
-
-Reporta:
-- Success rate de lecturas DLMS
-- Mensajes MQTT publicados
-- Errores HDLC detectados
-- Activaciones del watchdog
-- Estado de circuit breaker
-
-### Métricas Clave
-
-El servicio reporta cada 60 segundos:
+## Repository layout
 
 ```
-📊 SYSTEM STATUS REPORT
-==================================================================
-Meter 1 (medidor_principal): 
-  Cycles=1234, Success=89.5%, MQTT=1102, Runtime=6170s
-  └─ Network: DLMS 2468 req, MQTT 1102 msg (120534 bytes)
-==================================================================
+.
+├── dlms_multi_meter_bridge.py   # Multi-meter service (asyncio workers, watchdogs, circuit breaker)
+├── dlms_poller_production.py    # Per-meter DLMS poller and OBIS table
+├── tb_mqtt_client.py            # ThingsBoard MQTT client (paho-mqtt, QoS 1)
+├── network_monitor.py           # MQTT and interface counters (psutil)
+├── mqtt_publisher.py            # MQTT client with offline buffer (legacy single-meter path)
+├── thingsboard_provisioning.py  # Create a ThingsBoard device and fetch its token (REST)
+├── provision_device.py          # Device provisioning with provision key/secret
+├── qos_health_check.py          # One-shot health check
+├── admin/                       # FastAPI API, Streamlit dashboard, SQLAlchemy models, orchestrator, scanner
+├── scripts/                     # Diagnostic analysis and log import
+├── tests/                       # HDLC/DLMS unit tests (need dlms_reader.py)
+├── docs/                        # Design notes and troubleshooting (Spanish)
+├── service-manager.sh           # systemd helper
+├── start-admin.sh               # Starts API + dashboard
+├── requirements.txt             # Service dependencies
+└── requirements-admin.txt       # API and dashboard dependencies
 ```
 
----
+## License
 
-## 🔍 Troubleshooting
-
-### Error: "No readings returned"
-
-**Causa**: Medidor no responde o errores HDLC.
-
-**Solución**:
-1. Verificar conectividad: `ping <IP_MEDIDOR>`
-2. Verificar puerto DLMS: `nc -zv <IP_MEDIDOR> 3333`
-3. Revisar logs: `journalctl -u dlms-multi-meter.service -n 100`
-
-### Error: MQTT "code 7" (Conflicto de token)
-
-**Causa**: Múltiples clientes usando el mismo token ThingsBoard.
-
-**Solución**:
-1. Verificar que API/Dashboard estén detenidos
-2. Usar tokens únicos por medidor
-3. Considerar migración a Gateway Pattern (ver docs)
-
-### Circuit Breaker Activado
-
-**Causa**: Más de 10 reconexiones en 1 hora.
-
-**Solución**:
-1. Revisar estabilidad de red
-2. Verificar configuración DLMS del medidor
-3. Aumentar timeouts si es necesario
-
-Ver más en: [docs/SOLUCION_HDLC_ERRORS.md](docs/SOLUCION_HDLC_ERRORS.md)
-
----
-
-## 📈 Rendimiento
-
-### Capacidad
-
-- **Medidores concurrentes**: Hasta 50+ por instancia
-- **Throughput MQTT**: ~100 msg/s (configuración estándar)
-- **Latencia**: <1s desde lectura DLMS hasta ThingsBoard
-- **Disponibilidad**: >99.5% con watchdog habilitado
-
-### Optimizaciones Aplicadas
-
-- ✅ Polling interval aumentado (1s → 5s) para reducir carga
-- ✅ DLMS timeout aumentado (3s → 5s) para enlaces lentos
-- ✅ Buffer pre-cleaning para evitar errores de secuencia
-- ✅ Logging a INFO para reducir I/O disk
-- ✅ MQTT QoS=1 con keepalive=60s
-
----
-
-## 🤝 Contribución
-
-Para reportar bugs o solicitar features, abrir un issue en GitHub.
-
----
-
-## 📄 Licencia
-
-MIT License - ver [LICENSE](LICENSE) para detalles.
-
----
-
-## 👥 Autores
-
-- **Sebastián Giraldo** - [@jsebgiraldo](https://github.com/jsebgiraldo)
-
----
-
-## 📚 Referencias
-
-- [ThingsBoard Documentation](https://thingsboard.io/docs/)
-- [DLMS/COSEM Green Book](https://www.dlms.com/)
-- [Microstar DLMS Protocol Guide](docs/9.2.%20Microstar%20DLMS%20Protocol%20Guide.pdf)
-- [Python DLMS Library](https://github.com/pwitab/dlms-cosem)
-
----
-
-## 🔗 Enlaces Útiles
-
-- [Guía de Producción](docs/GUIA_PRODUCCION.md)
-- [Arquitectura del Sistema](docs/ARQUITECTURA_FINAL.md)
-- [Resumen Ejecutivo](docs/RESUMEN_EJECUTIVO.md)
-- [Network Monitoring](docs/NETWORK_MONITORING_IMPLEMENTATION.md)
-
----
-
-**Última actualización**: Noviembre 2025
+MIT. See [LICENSE](LICENSE).
